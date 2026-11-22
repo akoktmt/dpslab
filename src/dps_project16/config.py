@@ -73,6 +73,10 @@ LOCALIZATION_COLUMNS = [
     'frame', 'track_id', 'object_id', 'obs_px', 'obs_py',
     'gt_px', 'gt_py', 'dx', 'dy', 'euclidean_error', 'iou',
 ]
+COAST_COLUMNS = [
+    'video_id', 'frame', 'track_id', 'class', 'coast_step', 'last_measured_frame',
+    *BOX_COLUMNS, 'px', 'py', 'vx', 'vy', 'recovered',
+]
 
 
 @dataclass(frozen=True)
@@ -96,6 +100,9 @@ class Config:
     min_display_speed_px_per_frame: float = 1.0
     trail_display_length: int = 45
     predict_line_thickness: int = 1
+    enable_kalman_coast: bool = True
+    max_coast_frames: int = 8
+    coast_min_hits: int = 5
     stabilize_video: bool = True
     stabilize_smoothing_radius: int = 15
     stabilize_max_shift_px: float = 20.0
@@ -147,6 +154,12 @@ class Config:
             raise ValueError('trail_display_length must be an integer of at least 2.')
         if type(self.predict_line_thickness) is not int or self.predict_line_thickness < 1:
             raise ValueError('predict_line_thickness must be a positive integer.')
+        if type(self.enable_kalman_coast) is not bool:
+            raise ValueError('enable_kalman_coast must be a boolean.')
+        if type(self.max_coast_frames) is not int or self.max_coast_frames < 0:
+            raise ValueError('max_coast_frames must be a non-negative integer.')
+        if type(self.coast_min_hits) is not int or self.coast_min_hits < 2:
+            raise ValueError('coast_min_hits must be an integer of at least 2.')
         if type(self.stabilize_video) is not bool:
             raise ValueError('stabilize_video must be a boolean.')
         if type(self.stabilize_smoothing_radius) is not int or self.stabilize_smoothing_radius < 1:

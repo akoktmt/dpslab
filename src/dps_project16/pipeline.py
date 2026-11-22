@@ -17,7 +17,8 @@ import numpy as np
 import pandas as pd
 
 from .calibration import run_calibration
-from .config import COHORTS, Config, METHOD_COLORS, PRED_COLUMNS, TRACK_COLUMNS
+from .coasting import KalmanTrackCoaster, draw_dashed_rect
+from .config import COAST_COLUMNS, COHORTS, Config, METHOD_COLORS, PRED_COLUMNS, TRACK_COLUMNS
 from .evaluation import missing_history_frames, summarize_evaluation, tag_horizon_regime
 from .labels import load_annotations, read_cohorts
 from .predictors import predictors
@@ -105,10 +106,17 @@ def process_video(video: Path, bundle: Path, config: Config, cohort: str, detect
             raise RuntimeError('Cannot create output video.')
         histories = defaultdict(lambda: deque(maxlen=config.history_window))
         trails = defaultdict(lambda: deque(maxlen=config.trail_display_length))
-        rows, detection_counts, frame_id = [], [], 0
+        coaster = KalmanTrackCoaster(config, width, height)
+        rows, coast_rows, detection_counts, frame_id = [], [], [], 0
 
         def point(x, y):
             return (int(np.clip(round(x), 0, width - 1)), int(np.clip(round(y), 0, height - 1)))
+
+        def draw_trail(trail_points):
+            for previous, current in zip(trail_points, list(trail_points)[1:]):
+                if current[0] - previous[0] <= config.max_history_gap_frames + 1:
+                    seg_color = (0, 180, 255) if (previous[3] or current[3]) else (255, 255, 0)
+                    cv2.line(frame, point(*previous[1:3]), point(*current[1:3]), seg_color, 2, cv2.LINE_AA)
 
         while True:
             ok, frame = cap.read()
@@ -129,7 +137,7 @@ def process_video(video: Path, bundle: Path, config: Config, cohort: str, detect
             ids = boxes.id if boxes is not None else None
             detector_count = len(before_tracking) if before_tracking is not None else 0
             tracked_count = len(ids) if ids is not None else 0
-            detection_counts.append((frame_id, detector_count, tracked_count))
+            seen_tracks: set[int] = set()
 
             if detector_count and not tracked_count:
                 for x1, y1, x2, y2 in before_tracking.xyxy.cpu().numpy():
@@ -144,7 +152,9 @@ def process_video(video: Path, bundle: Path, config: Config, cohort: str, detect
                     x1, y1, x2, y2 = map(float, box)
                     px, py = (x1 + x2) / 2, y2
                     track = int(track)
+                    seen_tracks.add(track)
                     class_name = detector.names[int(cls)]
+                    coaster.update_measured(frame_id, track, x1, y1, x2, y2, class_name)
                     rows.append(dict(
                         video_id=video.name,
                         frame=frame_id,
@@ -165,7 +175,7 @@ def process_video(video: Path, bundle: Path, config: Config, cohort: str, detect
                     trail = trails[track]
                     if trail and frame_id - trail[-1][0] - 1 > config.max_history_gap_frames:
                         trail.clear()
-                    trail.append((frame_id, px, py))
+                    trail.append((frame_id, px, py, False))
                     cv2.rectangle(frame, point(x1, y1), point(x2, y2), (0, 255, 0), 2)
                     cv2.putText(
                         frame,
@@ -176,16 +186,7 @@ def process_video(video: Path, bundle: Path, config: Config, cohort: str, detect
                         (0, 255, 0),
                         1,
                     )
-                    for previous, current in zip(trail, list(trail)[1:]):
-                        if current[0] - previous[0] <= config.max_history_gap_frames + 1:
-                            cv2.line(
-                                frame,
-                                point(*previous[1:]),
-                                point(*current[1:]),
-                                (255, 255, 0),
-                                2,
-                                cv2.LINE_AA,
-                            )
+                    draw_trail(trail)
                     if (
                         len(history) == config.history_window
                         and missing_history_frames(history) <= config.max_history_gap_frames
@@ -204,8 +205,36 @@ def process_video(video: Path, bundle: Path, config: Config, cohort: str, detect
                                     thickness=config.predict_line_thickness,
                                 )
 
+            coasted = coaster.coast_unseen(video.name, frame_id, seen_tracks)
+            for est in coasted:
+                coast_rows.append(est)
+                cid = est['track_id']
+                trail = trails[cid]
+                if trail and frame_id - trail[-1][0] - 1 > config.max_history_gap_frames:
+                    trail.clear()
+                trail.append((frame_id, est['px'], est['py'], True))
+                draw_trail(trail)
+                draw_dashed_rect(
+                    frame,
+                    point(est['x1'], est['y1']),
+                    point(est['x2'], est['y2']),
+                    (0, 180, 255),
+                    thickness=1,
+                )
+                cv2.putText(
+                    frame,
+                    f"ID {cid} (KF est {est['coast_step']})",
+                    point(est['x1'], max(18, est['y1'] - 8)),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.46,
+                    (0, 180, 255),
+                    1,
+                    cv2.LINE_AA,
+                )
+
+            detection_counts.append((frame_id, detector_count, tracked_count, len(coasted)))
             overlay = (
-                f'Frame {frame_id} | Det {detector_count} / IDs {tracked_count} '
+                f'Frame {frame_id} | Det {detector_count} / IDs {tracked_count} / KF-est {len(coasted)} '
                 f'| LR red | Poly blue | KF orange | EKF magenta'
             )
             cv2.putText(frame, overlay, (12, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (0, 0, 0), 3)
@@ -231,17 +260,24 @@ def process_video(video: Path, bundle: Path, config: Config, cohort: str, detect
     if conversion_warning:
         warnings.append(conversion_warning)
     raw = pd.DataFrame(rows, columns=TRACK_COLUMNS)
+    coast_df = pd.DataFrame(coast_rows, columns=COAST_COLUMNS)
     if labels is not None and not labels.empty and int(labels['frame'].max()) >= frame_id:
         raise ValueError('An annotation frame is outside the video. Check frame order, indexing, and video length.')
     diagonal = float(np.hypot(width, height))
-    evaluations, samples, coverage = save_evaluation(raw, labels, fps, diagonal, config, bundle)
-    frame_log = pd.DataFrame(detection_counts, columns=['frame', 'detector_boxes', 'tracked_boxes'])
+    evaluations, samples, coverage = save_evaluation(
+        raw, labels, fps, diagonal, config, bundle,
+        coast_df=coast_df, coaster_stats=coaster.stats(),
+    )
+    frame_log = pd.DataFrame(
+        detection_counts, columns=['frame', 'detector_boxes', 'tracked_boxes', 'coasted_boxes'],
+    )
     frame_log.to_csv(bundle / 'tables' / 'frame_detection.csv', index=False, encoding='utf-8-sig')
     detected, tracked = frame_log['detector_boxes'].gt(0), frame_log['tracked_boxes'].gt(0)
     coverage.update(
         frames_with_detections=int(detected.sum()),
         frames_with_tracks=int(tracked.sum()),
         frames_with_detections_no_track=int((detected & ~tracked).sum()),
+        frames_with_kalman_coasting=int(frame_log['coasted_boxes'].gt(0).sum()),
     )
     reference = 'independent_label' if labels is not None else 'tracker_proxy'
     versions = {}
@@ -281,6 +317,10 @@ def process_video(video: Path, bundle: Path, config: Config, cohort: str, detect
         motion_policy=(
             'Classified from recent velocity [t-past_span, t] vs future '
             'displacement [t, t+max_horizon] so all horizons share paired strata'
+        ),
+        coasting_policy=(
+            'Kalman coasting bridges brief tracking losses for visualization and separate '
+            'coasting evaluation; 4-method forecast benchmarks use measured observations only'
         ),
         clipping_for_evaluation=False,
         coordinate_precision='float',

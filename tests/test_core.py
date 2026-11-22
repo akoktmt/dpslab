@@ -30,6 +30,9 @@ class TestConfigAndUtils(unittest.TestCase):
         cfg.validate()
         self.assertEqual(len(METHODS), 4)
         self.assertTrue(cfg.stabilize_video)
+        self.assertTrue(cfg.enable_kalman_coast)
+        self.assertEqual(cfg.max_coast_frames, 8)
+        self.assertEqual(cfg.coast_min_hits, 5)
         self.assertEqual(cfg.trail_display_length, 45)
         self.assertEqual(cfg.predict_line_thickness, 1)
 
@@ -46,11 +49,20 @@ class TestConfigAndUtils(unittest.TestCase):
             replace(Config(), predict_line_thickness=0).validate()
         with self.assertRaises(ValueError):
             replace(Config(), trail_display_length=1).validate()
+        with self.assertRaises(ValueError):
+            replace(Config(), max_coast_frames=-1).validate()
+        with self.assertRaises(ValueError):
+            replace(Config(), coast_min_hits=1).validate()
 
     def test_cli_parser_defaults_and_flags(self):
         parser = build_parser()
-        args = parser.parse_args(['--input', 'video_input', '--no-stabilize', '--horizons', '1', '3', '5'])
+        args = parser.parse_args([
+            '--input', 'video_input', '--no-stabilize', '--no-kalman-coast',
+            '--max-coast-frames', '12', '--horizons', '1', '3', '5',
+        ])
         self.assertTrue(args.no_stabilize)
+        self.assertTrue(args.no_kalman_coast)
+        self.assertEqual(args.max_coast_frames, 12)
         self.assertEqual(args.horizons, [1, 3, 5])
         self.assertEqual(args.trail_length, 45)
         self.assertEqual(args.line_thickness, 1)
@@ -134,6 +146,28 @@ class TestNumericalComponents(unittest.TestCase):
             xp.write_text(xml_sample, encoding='utf-8')
             df = read_ua_detrac(xp)
             self.assertEqual(df['occluded'].tolist(), ['0', '1'])
+
+    def test_kalman_track_coaster_occlusion_and_recovery(self):
+        from dps_project16.coasting import KalmanTrackCoaster
+
+        cfg = replace(Config(), enable_kalman_coast=True, max_coast_frames=4, coast_min_hits=3)
+        coaster = KalmanTrackCoaster(cfg, width=640, height=360)
+        for f in range(5):
+            x = 100.0 + 10.0 * f
+            coaster.update_measured(f, 1, x - 20, 150, x + 20, 200, 'car')
+        # Track 1 missing for frames 5 and 6 -> should coast
+        est5 = coaster.coast_unseen('demo.mp4', 5, set())
+        est6 = coaster.coast_unseen('demo.mp4', 6, set())
+        self.assertEqual(len(est5), 1)
+        self.assertEqual(len(est6), 1)
+        self.assertEqual(est5[0]['coast_step'], 1)
+        self.assertEqual(est6[0]['coast_step'], 2)
+        self.assertFalse(est5[0]['recovered'])
+        # Track 1 reappears on frame 7 -> marks episode recovered
+        coaster.update_measured(7, 1, 150, 150, 190, 200, 'car')
+        self.assertTrue(est5[0]['recovered'])
+        self.assertTrue(est6[0]['recovered'])
+        self.assertEqual(coaster.stats(), {'kalman_coast_episodes': 1, 'kalman_coast_recovered_episodes': 1})
 
 
 if __name__ == '__main__':

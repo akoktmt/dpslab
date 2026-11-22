@@ -16,11 +16,13 @@ Video đầu vào (+ tùy chọn nhãn .xml/.csv & manifest.csv)
     • Biến đổi đồng bộ bounding box ground-truth theo đúng ma trận từng frame
    │
    ▼
-[2] Phát hiện & Theo dõi đối tượng (Detection & Tracking)
+[2] Phát hiện & Theo dõi đối tượng (Detection & Tracking + Kalman Coasting)
     • YOLO11 (mặc định yolo11m.pt, hỗ trợ thay trọng số fine-tuned)
     • Multi-Object Tracking: ByteTrack / OC-SORT
     • Điểm neo đáy-giữa (bottom_center: px = (x1+x2)/2, py = y2)
-    • Tách segment khi mất dấu quá ngưỡng; không nội suy dữ liệu giả
+    • Kalman Track Coasting: tiếp tục ước lượng vị trí khi mất dấu/che khuất ngắn (≤ 8 frame)
+      và chấm sai số tách biệt khỏi benchmark 4 mô hình để giữ công bằng tuyệt đối
+    • Tách segment khi mất dấu quá ngưỡng; không nội suy dữ liệu giả vào benchmark chính
    │
    ▼
 [3] Dự đoán quỹ đạo tương lai (4 phương pháp, chỉ dùng quá khứ)
@@ -61,7 +63,11 @@ Video đầu vào (+ tùy chọn nhãn .xml/.csv & manifest.csv)
    - **Polynomial Regression (OLS bậc 2):** khớp đa thức bậc 2 để mô hình hóa gia tốc dọc (hữu ích khi tăng/giảm tốc nhưng nhạy hơn với nhiễu ở horizon dài).
    - **Kalman Filter (Constant Velocity):** trạng thái $[x, y, v_x, v_y]^\top$, dự đoán theo từng bước thời gian thực (xử lý được gap ngắn).
    - **EKF CTRV (Constant Turn Rate and Velocity):** trạng thái $[x, y, v, \psi, \omega]^\top$ trên mặt phẳng ảnh với hàm chuyển trạng thái dạng midpoint/sinc liên tục tại $\omega \to 0$, ma trận Jacobian giải tích và bước cập nhật hiệp phương sai **Joseph form** ổn định số học.
-3. **Đánh giá & Hiệu chỉnh (`evaluation.py`, `calibration.py`):**
+3. **Kalman Track Coasting khi mất dấu (`coasting.py`):**
+   - Với các track đã ổn định (`hits >= coast_min_hits = 5`) bị mất detection tạm thời do che khuất hoặc detector bỏ sót, bộ lọc Kalman CV tự động ước lượng tiếp vị trí tối đa `max_coast_frames = 8` frame (tự dừng ngay nếu đối tượng đi ra mép ảnh để tránh "xe ma").
+   - Trên video hiển thị bằng **khung nét đứt màu cam `ID X (KF est k)`** và nối vệt quỹ đạo màu cam; khi tracker bắt lại cùng `track_id`, bộ lọc cập nhật lại ngay lập tức và ghi nhận trạng thái `recovered = True`.
+   - **Đánh giá không thiên lệch:** điểm coasted **không** bị trộn vào `tracking_observations.csv` hay bảng so sánh 4 phương pháp; thay vào đó được đánh giá riêng tại `kalman_coasting_summary.csv` và biểu đồ `kalman_coasting_error.png` (MAE, Euclidean Error, RMSE, Mean IoU theo từng bước mất dấu `coast_step`).
+4. **Đánh giá & Hiệu chỉnh (`evaluation.py`, `calibration.py`):**
    - Độ đo: `MAE_coordinate_pixel`, `Mean_Euclidean_Error_pixel`, `RMSE_2D_pixel`, `P95_Euclidean_Error_pixel`, `Mean_Euclidean_pct_diagonal` (chuẩn hóa theo đường chéo khung hình để so sánh công bằng giữa các độ phân giải khác nhau).
    - **Ngắn hạn vs Dài hạn:** mặc định các mốc `+1, +3, +5` (`short_term`) và `+10, +15, +20` (`long_term`), ghép mẫu đối chứng trên cùng gốc dự đoán để tránh thiên lệch sống sót (survivorship bias).
    - **Phân tích nhiễu tracking:** kết hợp đo trực tiếp sai số định vị của tracker so với ground-truth, thực nghiệm đối chứng *lịch sử GT sạch vs lịch sử tracker thực*, thống kê gap/ID switch/che khuất (`occluded = 0 vs 1`), và bơm nhiễu Gaussian $\sigma \in \{0, 1, 3, 5\}\text{ px}$.
@@ -86,6 +92,7 @@ Video đầu vào (+ tùy chọn nhãn .xml/.csv & manifest.csv)
 │   ├── config.py                      # Hằng số & lớp cấu hình Config + kiểm tra hợp lệ
 │   ├── utils.py                       # Tiện ích file, hash SHA-256, chọn GPU/CPU, FFmpeg
 │   ├── preprocessing.py               # Tiền xử lý khử rung nhẹ & đồng bộ nhãn GT
+│   ├── coasting.py                    # Kalman Track Coasting khi mất dấu/che khuất & đánh giá riêng
 │   ├── predictors.py                  # 4 mô hình dự đoán: Linear, Poly deg-2, Kalman CV, EKF CTRV
 │   ├── labels.py                      # Đọc manifest, UA-DETRAC XML, CSV nhãn & ghép IoU
 │   ├── evaluation.py                  # Phân đoạn track, phân loại chuyển động, metrics & ablation nhiễu
@@ -174,15 +181,17 @@ python scripts/run_experiment.py --input video_input --output results --env-abla
 # 4. Theo dõi nhiều loại đối tượng (vd: 2=car, 3=motorcycle, 0=person, 32=sports ball)
 python scripts/run_experiment.py --input video_input --output results --classes 2 3
 
-# 5. Tùy chỉnh tiền xử lý khử rung và hiển thị video
+# 5. Tùy chỉnh tiền xử lý khử rung, Kalman Coasting và hiển thị video
 python scripts/run_experiment.py --input video_input --output results \
     --horizons 1 3 5 10 15 20 \
     --trail-length 45 \
     --line-thickness 1 \
     --min-display-speed 1.0 \
+    --max-coast-frames 8 \
+    --coast-min-hits 5 \
     --stabilize-radius 15
-# Hoặc tắt khử rung để so sánh trước/sau tiền xử lý:
-python scripts/run_experiment.py --input video_input --output results --no-stabilize
+# Hoặc tắt khử rung / tắt Kalman Coasting khi cần đối chứng:
+python scripts/run_experiment.py --input video_input --output results --no-stabilize --no-kalman-coast
 ```
 Xem toàn bộ tùy chọn dòng lệnh bằng:
 ```bash
@@ -225,6 +234,7 @@ Mỗi lần chạy tạo một thư mục `results/run_YYYYMMDD_HHMMSS_<id>/`:
   - `summary_by_motion.csv` & `plots/error_by_motion.png`: phân tích khi đối tượng đi thẳng, rẽ hướng, đổi tốc độ hoặc đứng yên.
   - `summary_by_noise.csv` & `plots/noise_sensitivity.png`: độ nhạy với nhiễu tọa độ Gaussian ($\sigma = 0, 1, 3, 5\text{ px}$).
   - `tracking_localization_error.csv`, `summary_tracking_noise_ablation.csv` & `plots/tracking_noise_ablation.png`: phân tích **nhiễu tracking thực tế** (GT sạch vs tracker thực).
+  - `kalman_coasting_observations.csv`, `kalman_coasting_summary.csv` & `plots/kalman_coasting_error.png`: kết quả ước lượng bù mất dấu bằng **Kalman Coasting** (tỷ lệ bắt lại ID, sai số vị trí & Mean IoU theo số frame mất dấu liên tiếp).
   - `summary_by_occlusion.csv`, `tracking_gaps.csv`, `tracking_labeled_objects.csv`, `segment_audit.csv`, `worst_predictions.csv`.
 
 ---

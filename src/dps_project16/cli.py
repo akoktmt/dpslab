@@ -38,6 +38,12 @@ def build_parser() -> argparse.ArgumentParser:
                         help='Number of past frames shown in the cyan tracking trail on video.')
     parser.add_argument('--line-thickness', type=int, default=1,
                         help='Stroke thickness (px) for forecast arrows on video.')
+    parser.add_argument('--no-kalman-coast', action='store_true',
+                        help='Disable Kalman Filter coasting during temporary tracking losses.')
+    parser.add_argument('--max-coast-frames', type=int, default=8,
+                        help='Maximum consecutive missed frames to estimate via Kalman coasting.')
+    parser.add_argument('--coast-min-hits', type=int, default=5,
+                        help='Minimum measured frames before a track is eligible for Kalman coasting.')
     parser.add_argument('--no-stabilize', action='store_true',
                         help='Disable pre-processing light video stabilization.')
     parser.add_argument('--stabilize-radius', type=int, default=15,
@@ -72,6 +78,9 @@ def main(argv: list[str] | None = None) -> int:
         min_display_speed_px_per_frame=args.min_display_speed,
         trail_display_length=args.trail_length,
         predict_line_thickness=args.line_thickness,
+        enable_kalman_coast=not args.no_kalman_coast,
+        max_coast_frames=args.max_coast_frames,
+        coast_min_hits=args.coast_min_hits,
         stabilize_video=not args.no_stabilize,
         stabilize_smoothing_radius=args.stabilize_radius,
         stabilize_border_zoom=args.stabilize_zoom,

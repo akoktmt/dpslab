@@ -11,6 +11,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
+from .coasting import evaluate_kalman_coasting, plot_kalman_coasting
 from .config import AUDIT_COLUMNS, METHOD_PLOT_COLORS, METHODS, METRICS, SAMPLE_COLUMNS
 from .evaluation import (
     build_evaluation_samples,
@@ -230,7 +231,16 @@ def plot_calibration_comparison(cal_df: pd.DataFrame, destination: Path) -> None
     plt.close(fig)
 
 
-def save_evaluation(raw, labels, fps: float, diagonal: float, config, bundle: Path):
+def save_evaluation(
+    raw,
+    labels,
+    fps: float,
+    diagonal: float,
+    config,
+    bundle: Path,
+    coast_df=None,
+    coaster_stats: dict | None = None,
+):
     tables = bundle / 'tables'
     tables.mkdir(exist_ok=True)
     observations = (
@@ -242,6 +252,9 @@ def save_evaluation(raw, labels, fps: float, diagonal: float, config, bundle: Pa
     samples, audit = build_evaluation_samples(observations, labels, config, matches=matches)
     by_object, tracking_quality = evaluate_labeled_tracking(labels, matches)
     loc_table, loc_summary = evaluate_tracking_localization(observations, labels, matches)
+    coast_obs, coast_summary, coast_meta = evaluate_kalman_coasting(
+        coast_df, labels, matches, diagonal, coaster_stats=coaster_stats,
+    )
     gaps = list_tracking_gaps(observations, fps)
     evaluations = evaluate_predictors(samples, fps, diagonal, config)
     clean = evaluations.loc[evaluations['noise_sigma_px'] == 0]
@@ -266,6 +279,8 @@ def save_evaluation(raw, labels, fps: float, diagonal: float, config, bundle: Pa
         'tracking_gaps': gaps,
         'tracking_labeled_objects': by_object,
         'tracking_localization_error': loc_table,
+        'kalman_coasting_observations': coast_obs,
+        'kalman_coasting_summary': coast_summary,
         'predictions': evaluations,
         'summary_pooled': summary,
         'summary_horizon_regime': regime_summary,
@@ -281,6 +296,7 @@ def save_evaluation(raw, labels, fps: float, diagonal: float, config, bundle: Pa
         table.to_csv(tables / f'{name}.csv', index=False, encoding='utf-8-sig')
     if samples:
         plot_results(summary, noise, by_motion_plot, tracking_ablation, config, bundle / 'plots')
+    plot_kalman_coasting(coast_summary, bundle / 'plots')
     n_tracks = int(observations['track_id'].nunique())
     coverage = dict(
         observations=len(observations),
@@ -297,6 +313,7 @@ def save_evaluation(raw, labels, fps: float, diagonal: float, config, bundle: Pa
     coverage['labeled_boxes'] = len(labels) if labels is not None else None
     coverage.update(tracking_quality)
     coverage.update(loc_summary)
+    coverage.update(coast_meta)
     return evaluations, samples, coverage
 
 
@@ -317,6 +334,7 @@ def render_report(bundle: Path, metadata: dict) -> None:
         ('Real tracking noise ablation (GT vs tracker history)', 'summary_tracking_noise_ablation'),
         ('Error by annotated occlusion', 'summary_by_occlusion'),
         ('Sensitivity to synthetic coordinate noise', 'summary_by_noise'),
+        ('Kalman coasting during tracking loss (separate from 4-method benchmark)', 'kalman_coasting_summary'),
     ]
     coverage = pd.DataFrame(metadata['coverage'].items(), columns=['Metric', 'Value'])
     coverage = coverage.to_html(index=False, border=0)
@@ -367,7 +385,7 @@ video,img{{max-width:100%;margin:12px 0}}h1,h2{{color:#155e75}}
 {metadata['fps']:g} FPS, {metadata['processed_frames']} frames.</p>
 <p>Pre-processing stabilization: {html.escape(stab_line)}.</p>
 <p>Weights {html.escape(str(metadata['config']['weights']))}. Tracker {html.escape(metadata['config']['tracker'])}. Evaluation reference {reference}.</p>
-<p>Green: tracked object. Yellow: detection without an ID. Cyan: history. Red: Linear Regression. Blue: Polynomial Regression. Orange: Kalman Filter. Magenta: EKF CTRV.</p>
+<p>Green: tracked object. Dashed amber: Kalman-estimated box during tracking loss. Yellow: detection without an ID. Cyan/amber: history trail. Red: Linear Regression. Blue: Polynomial Regression. Orange: Kalman Filter. Magenta: EKF CTRV.</p>
 {warnings}<video controls preload="metadata" src="{video_path}"></video>
 <h2>Coverage & Tracking Quality</h2>{coverage}
 {''.join(sections)}{charts}
