@@ -307,11 +307,11 @@ def process_video(video: Path, bundle: Path, config: Config, cohort: str, detect
         annotation_file=label_path.name if label_path else None,
         annotation_sha256=sha256(label_path) if label_path else None,
         gap_policy=(
-            'Keep same-ID histories within the missing-frame budget; '
-            'split after larger gaps; no interpolated observations'
+            'Keep same-ID histories within the missing-frame budget, '
+            'split after larger gaps, no interpolated observations'
         ),
         sample_policy=(
-            'Shared measured history and all requested reference targets; '
+            'Shared measured history and all requested reference targets, '
             'tracker proxy uses observations from the same segment'
         ),
         motion_policy=(
@@ -320,7 +320,7 @@ def process_video(video: Path, bundle: Path, config: Config, cohort: str, detect
         ),
         coasting_policy=(
             'Kalman coasting bridges brief tracking losses for visualization and separate '
-            'coasting evaluation; 4-method forecast benchmarks use measured observations only'
+            'coasting evaluation, 4-method forecast benchmarks use measured observations only'
         ),
         clipping_for_evaluation=False,
         coordinate_precision='float',
@@ -352,7 +352,7 @@ def process_video(video: Path, bundle: Path, config: Config, cohort: str, detect
         frames_with_tracks=coverage['frames_with_tracks'],
         frames_with_detections_no_track=coverage['frames_with_detections_no_track'],
         error='',
-        warnings='; '.join(warnings),
+        warnings=' | '.join(warnings),
     )
     write_json(bundle / 'status.json', result)
     study_case = dict(
@@ -460,7 +460,7 @@ def run_batch(input_dir: str | Path, output_dir: str | Path, config: Config | No
     table_links = ''.join(f'<li><a href="{p.name}">{p.name}</a></li>' for p in sorted(run_dir.glob('*.csv')))
     batch_charts = (
         ''.join(
-            f'<img src="plots/{p.name}" alt="{p.stem}" style="max-width:100%;margin:12px 0">'
+            f'<img src="plots/{p.name}" alt="{p.stem}" width="100%">'
             for p in sorted((run_dir / 'plots').glob('*.png'))
         )
         if (run_dir / 'plots').is_dir()

@@ -23,7 +23,7 @@ def missing_history_frames(history) -> int:
 
 
 def prepare_tracking(raw: pd.DataFrame, max_gap_frames: int = 0) -> pd.DataFrame:
-    """Validate observations; segment each track after a gap larger than the limit."""
+    """Validate observations and segment each track after a gap larger than the limit."""
     required = ['video_id', 'track_id', 'frame', 'px', 'py']
     missing = set(required) - set(raw.columns)
     if missing:
