@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import html
+import json
 import math
 from pathlib import Path
 
@@ -12,7 +13,7 @@ import numpy as np
 import pandas as pd
 
 from .coasting import evaluate_kalman_coasting, plot_kalman_coasting
-from .config import AUDIT_COLUMNS, METHOD_PLOT_COLORS, METHODS, METRICS, SAMPLE_COLUMNS
+from .config import AUDIT_COLUMNS, Config, METHOD_PLOT_COLORS, METHODS, METRICS, SAMPLE_COLUMNS
 from .evaluation import (
     build_evaluation_samples,
     evaluate_labeled_tracking,
@@ -404,3 +405,140 @@ video,img{{max-width:100%;margin:12px 0}}h1,h2{{color:#155e75}}
     if not sections or not markdown_tables:
         text.append('No eligible evaluation samples.')
     (bundle / 'report.md').write_text('\n\n'.join(text) + '\n', encoding='utf-8')
+
+
+def plot_single_track_details(
+    clean_sub: pd.DataFrame,
+    track_obs: pd.DataFrame | None,
+    track_id: int,
+    config,
+    destination: Path,
+) -> None:
+    """Plot 2D trajectory comparison and frame-by-frame error curves for one track_id."""
+    if clean_sub.empty:
+        return
+    destination.mkdir(parents=True, exist_ok=True)
+    horizons = sorted(int(h) for h in clean_sub['horizon'].unique())
+    short_candidates = [h for h in horizons if h <= config.short_term_max_horizon]
+    short_h = max(short_candidates) if short_candidates else min(horizons)
+    long_h = max(horizons)
+    chosen = list(dict.fromkeys([short_h, long_h]))
+    methods = ordered_methods(clean_sub['method'])
+
+    # 1. 2D trajectory: reference path vs predicted coordinates
+    fig, axes = plt.subplots(1, len(chosen), figsize=(6.0 * len(chosen), 5.0), squeeze=False)
+    for ax, horizon in zip(axes[0], chosen):
+        sub = clean_sub.loc[clean_sub['horizon'] == horizon]
+        if track_obs is not None and not track_obs.empty:
+            ordered_obs = track_obs.sort_values('frame')
+            ax.plot(ordered_obs['px'], ordered_obs['py'], '-', color='#222222',
+                    linewidth=1.6, alpha=0.65, label='Observed track')
+        ref = sub.drop_duplicates('target_frame').sort_values('target_frame')
+        ax.plot(ref['reference_x'], ref['reference_y'], 'k--', linewidth=1.2, alpha=0.85, label='Reference target')
+        for method in methods:
+            rows = sub.loc[sub['method'] == method].sort_values('target_frame')
+            ax.plot(rows['pred_x'], rows['pred_y'], '-', linewidth=1.1, alpha=0.85,
+                    label=method, color=METHOD_PLOT_COLORS.get(method))
+        ax.invert_yaxis()
+        ax.set_aspect('equal', adjustable='datalim')
+        ax.set(title=f'Track ID {track_id} · 2D Trajectory (+{horizon}f)', xlabel='X (pixels)', ylabel='Y (pixels)')
+        ax.grid(alpha=0.25)
+        ax.legend(fontsize=8)
+    fig.tight_layout()
+    fig.savefig(destination / 'trajectory_2d.png', dpi=150)
+    plt.close(fig)
+
+    # 2. Frame-by-frame Euclidean error over time
+    fig, axes = plt.subplots(len(chosen), 1, figsize=(10.5, 3.6 * len(chosen)), sharex=True, squeeze=False)
+    for ax, horizon in zip(axes[:, 0], chosen):
+        sub = clean_sub.loc[clean_sub['horizon'] == horizon]
+        for method in methods:
+            rows = sub.loc[sub['method'] == method].sort_values('current_frame')
+            ax.plot(rows['current_frame'], rows['euclidean_error'], '-', linewidth=1.3,
+                    label=method, color=METHOD_PLOT_COLORS.get(method))
+        ax.set(title=f'Track ID {track_id} · Euclidean error over time (+{horizon} frames)',
+               ylabel='Euclidean error (pixels)')
+        ax.grid(alpha=0.25)
+        ax.legend(fontsize=8)
+    axes[-1, 0].set_xlabel('Origin frame')
+    fig.tight_layout()
+    fig.savefig(destination / 'error_over_time.png', dpi=150)
+    plt.close(fig)
+
+
+def inspect_single_track(
+    bundle: str | Path,
+    track_id: int,
+    config: Config | None = None,
+    output_dir: str | Path | None = None,
+) -> dict | None:
+    """Filter an already-processed video bundle to one track_id and export tables + charts."""
+    bundle = Path(bundle).resolve()
+    preds_path = bundle / 'tables' / 'predictions.csv'
+    if not preds_path.is_file():
+        raise FileNotFoundError(f'Missing predictions table: {preds_path}')
+    if config is None:
+        cfg_path = bundle / 'config.json'
+        if cfg_path.is_file():
+            meta_cfg = json.loads(cfg_path.read_text(encoding='utf-8')).get('config', {})
+            config = Config(
+                horizons=tuple(meta_cfg.get('horizons', Config.horizons)),
+                short_term_max_horizon=int(meta_cfg.get('short_term_max_horizon', Config.short_term_max_horizon)),
+            )
+        else:
+            config = Config()
+
+    preds = pd.read_csv(preds_path)
+    if preds.empty:
+        print('No predictions found in this video bundle.')
+        return None
+    sub = preds.loc[preds['track_id'] == int(track_id)]
+    if sub.empty:
+        counts = (
+            preds.loc[preds['noise_sigma_px'] == 0]
+            .groupby('track_id')['current_frame']
+            .nunique()
+            .sort_values(ascending=False)
+        )
+        top = [(int(tid), int(cnt)) for tid, cnt in counts.head(15).items()]
+        print(f'track_id={track_id} has no eligible predictions. Top available (track_id, origins): {top}')
+        return None
+
+    clean_sub = sub.loc[sub['noise_sigma_px'] == 0]
+    keys = ['method', 'horizon', 'horizon_seconds']
+    summary = summarize_evaluation(clean_sub, keys)
+    regime = summarize_evaluation(tag_horizon_regime(clean_sub, config), ['horizon_regime', 'method'])
+    by_motion = summarize_evaluation(clean_sub, ['motion', 'motion_source', *keys])
+    by_motion_plot = summarize_evaluation(clean_sub, ['motion', 'method', 'horizon'])
+    noise = summarize_evaluation(sub, ['noise_sigma_px', *keys])
+
+    dest = Path(output_dir).resolve() if output_dir else bundle / f'track_{int(track_id)}'
+    tables_dir = dest / 'tables'
+    plots_dir = dest / 'plots'
+    tables_dir.mkdir(parents=True, exist_ok=True)
+    tables = {
+        'summary_pooled': summary,
+        'summary_horizon_regime': regime,
+        'summary_by_motion': by_motion,
+        'summary_by_noise': noise,
+    }
+    for name, table in tables.items():
+        table.to_csv(tables_dir / f'{name}.csv', index=False, encoding='utf-8-sig')
+
+    empty_ablation = pd.DataFrame(columns=['history_source', 'method', 'horizon'])
+    plot_results(summary, noise, by_motion_plot, empty_ablation, config, plots_dir)
+    obs_path = bundle / 'tables' / 'tracking_observations.csv'
+    track_obs = None
+    if obs_path.is_file():
+        obs_all = pd.read_csv(obs_path)
+        track_obs = obs_all.loc[obs_all['track_id'] == int(track_id)]
+    plot_single_track_details(clean_sub, track_obs, int(track_id), config, plots_dir)
+
+    charts = sorted(plots_dir.glob('*.png'))
+    print(f'Saved single-track evaluation for track_id={track_id} to {dest} ({len(charts)} charts)')
+    return dict(
+        track_id=int(track_id),
+        output_dir=dest,
+        tables=tables,
+        charts=charts,
+    )

@@ -102,7 +102,8 @@ Video đầu vào (+ tùy chọn nhãn .xml/.csv & manifest.csv)
 │   ├── ablation.py                    # Khảo sát ảnh hưởng độ phân giải & frame rate (FPS)
 │   └── cli.py                         # Giao diện dòng lệnh (argparse)
 ├── scripts/
-│   └── run_experiment.py              # Script chạy nhanh không cần cài package
+│   ├── run_experiment.py              # Script chạy nhanh không cần cài package
+│   └── inspect_track.py               # Lọc bảng số liệu & vẽ 5 biểu đồ riêng cho 1 track_id cụ thể
 ├── tests/
 │   └── test_core.py                   # Bộ kiểm thử đơn vị (unittest)
 ├── video_input/                       # Đặt video, manifest.csv và file nhãn (.xml/.csv) tại đây
@@ -192,6 +193,10 @@ python scripts/run_experiment.py --input video_input --output results \
     --stabilize-radius 15
 # Hoặc tắt khử rung / tắt Kalman Coasting khi cần đối chứng:
 python scripts/run_experiment.py --input video_input --output results --no-stabilize --no-kalman-coast
+
+# 6. Đánh giá & xuất 5 biểu đồ riêng cho 1 ID xe cụ thể (không cần chạy lại YOLO):
+python scripts/inspect_track.py --bundle results/run_.../video_xxx --list
+python scripts/inspect_track.py --bundle results/run_.../video_xxx --track-id 5
 ```
 Xem toàn bộ tùy chọn dòng lệnh bằng:
 ```bash
