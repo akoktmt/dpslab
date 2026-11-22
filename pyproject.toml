@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dps-project16"
+version = "0.1.0"
+description = "Project 16: Object tracking and multi-horizon trajectory prediction from video."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "ultralytics>=8.4.63,<9",
+    "lap>=0.5.12,<1",
+    "numpy>=1.26,<3",
+    "pandas>=2.2,<4",
+    "opencv-python>=4.8,<5",
+    "matplotlib>=3.8,<4",
+    "tzdata>=2024.1",
+]
+
+[project.scripts]
+dps-track = "dps_project16.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

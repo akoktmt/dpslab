@@ -1,0 +1,7 @@
+ultralytics>=8.4.63,<9
+lap>=0.5.12,<1
+numpy>=1.26,<3
+pandas>=2.2,<4
+opencv-python>=4.8,<5
+matplotlib>=3.8,<4
+tzdata>=2024.1

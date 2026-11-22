@@ -1,0 +1,40 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+
+# Jupyter / Colab
+.ipynb_checkpoints/
+
+# Model weights
+*.pt
+*.onnx
+*.engine
+
+# Video inputs & generated outputs (keep folder placeholders)
+video_input/*
+!video_input/.gitkeep
+video_output/*
+!video_output/.gitkeep
+results/*
+!results/.gitkeep
+*.mp4
+*.avi
+*.mov
+*.mkv
+*.m4v
+*.webm
+*.zip
+
+# OS & IDEs
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
