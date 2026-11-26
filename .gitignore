@@ -18,20 +18,22 @@ venv/
 *.onnx
 *.engine
 
-# Video inputs & generated outputs (keep folder placeholders)
-video_input/*
-!video_input/.gitkeep
+# Video outputs & generated results (keep folder placeholders)
 video_output/*
 !video_output/.gitkeep
 results/*
 !results/.gitkeep
-*.mp4
-*.avi
+*.zip
 *.mov
 *.mkv
 *.m4v
 *.webm
-*.zip
+*.mp4
+*.avi
+!video_input/*.mp4
+!video_input/*.avi
+!video_input/*.csv
+!video_input/*.xml
 
 # OS & IDEs
 .DS_Store
